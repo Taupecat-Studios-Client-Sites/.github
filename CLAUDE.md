@@ -51,7 +51,7 @@ Required variable in the calling repo: `PANTHEON_SITE_NAME`. `THEME_DIR` is requ
 ## Deployment Flow
 
 1. Clones the Pantheon Git repo (via Terminus `local:clone`) in the background while the GitHub repo checks out in parallel.
-2. Writes `auth.json`/`.env` from secrets, conditionally installs Subversion (only if `composer.json`/`composer.lock` reference an `"type": "svn"` source), then runs `composer install --no-dev`.
+2. Writes `auth.json`/`.env` from secrets, conditionally installs Subversion (only if `composer.json`/`composer.lock` reference an `"type": "svn"` source), then runs `composer install --no-dev`. If that fails, a follow-up step retries up to three times with growing, jittered waits (~6–9 min total), but only while the failure is an HTTP 429 from a package host; any other failure fails immediately, and an exhausted retry still fails the job.
 3. If `build_frontend` is true: resolves the `src_dir`, detects the Node version from `.nvmrc` (falls back to `lts/*`), runs `npm ci` (optionally with `--legacy-peer-deps`) and `npm run build`.
 4. Waits for the backgrounded Pantheon clone, builds the rsync exclusion list (default exclusions + `extra_exclusions`), then rsyncs `web/`, `pantheon.yml`, and `wp-cli.yml` to the Pantheon local clone — either into a `web/` subdirectory or flattened to the repo root depending on `web_docroot`. The theme `src/` directory is always excluded when `THEME_DIR` is set.
 5. Commits and pushes to the Pantheon branch, skipping the push if there's nothing to commit. The commit message is the source commit's subject plus `Source-Repo`/`Source-Ref`/`Source-Commit`/`Source-Run` git trailers.
@@ -68,4 +68,5 @@ Required variable in the calling repo: `PANTHEON_SITE_NAME`. `THEME_DIR` is requ
 - The Pantheon clone starts async (backgrounded `&`) so it overlaps with the GitHub checkout and build steps — the workflow waits for it before rsyncing.
 - Rsync exclusions are built entirely from inputs (`DEFAULT_EXCLUSIONS` env plus the `extra_exclusions` input) — there is no `exclusions.txt` file expected in the calling repo.
 - The theme `src` directory is excluded from the Pantheon rsync only when `THEME_DIR` is set (it's used to build the `--exclude=wp-content/themes/${THEME_DIR}/src` rsync flag), regardless of how `src_dir` was resolved for the build step.
+- The Composer install step is `continue-on-error` **only** so the retry step can run; the retry step is what decides the job's outcome. Rate limits are real: ACF's `connect.advancedcustomfields.com` began returning 429 in December 2026 whenever a new ACF Pro version made every site download it at once (the per-repo Composer cache hides it on all other nights).
 - Subversion is installed on the runner only when `composer.json`/`composer.lock` actually reference an SVN-sourced package, to avoid paying for an unnecessary `apt-get update`.
