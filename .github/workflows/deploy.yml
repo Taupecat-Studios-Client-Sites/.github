@@ -219,10 +219,62 @@ jobs:
 
         svn --version --quiet
 
+    # Premium plugin vendors rate-limit their Composer endpoints. ACF's
+    # connect.advancedcustomfields.com started answering HTTP 429 in December
+    # 2026, and it bites on exactly one kind of night: ramsey/composer-install
+    # caches downloads per repo, so a package only comes off the vendor when its
+    # version changes - and then every site in the fleet asks for the same new
+    # zip within the same three minutes. 14-17 sites failed that way on
+    # 2026-12-10 and 2026-12-15.
+    #
+    # So the first attempt is allowed to fail, and the step after it retries -
+    # but only for a 429. Any other failure is a real one and fails the job on
+    # the first retry attempt, no waiting. If every retry is rate limited too,
+    # the job still fails and the Slack notification below still fires; this
+    # buys time, it never turns a failure into a success.
     - name: Composer install
+      id: composer
+      continue-on-error: true
       uses: ramsey/composer-install@4.0.0
       with:
         composer-options: "--no-dev"
+
+    # Each wait grows and carries up to a minute of jitter, so a fleet that was
+    # rate limited together does not come back together. Three retries wait
+    # roughly 6-9 minutes in all; the 2026-12-10 recovery got through with
+    # reruns only 45 seconds apart.
+    - name: Composer install (retry if rate limited)
+      if: ${{ steps.composer.outcome == 'failure' }}
+      shell: bash
+      run: |
+        RETRIES=3
+        LOG=$(mktemp)
+
+        for attempt in $(seq 1 "$RETRIES"); do
+          delay=$(( attempt * 60 + RANDOM % 60 ))
+          echo "Waiting ${delay}s before retry ${attempt} of ${RETRIES}..."
+          sleep "$delay"
+
+          set +e
+          composer install --no-dev --no-interaction --no-progress 2>&1 | tee "$LOG"
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          if [ "$rc" -eq 0 ]; then
+            echo "::warning::Composer install succeeded on retry ${attempt} after a failed first attempt."
+            exit 0
+          fi
+
+          if ! grep -Eq 'HTTP/[0-9.]+ 429' "$LOG"; then
+            echo "::error::Composer install failed (exit ${rc}) and it was not a rate limit; not retrying."
+            exit "$rc"
+          fi
+
+          echo "Rate limited (HTTP 429) on retry ${attempt} of ${RETRIES}."
+        done
+
+        echo "::error::Composer install was still rate limited (HTTP 429) after ${RETRIES} retries."
+        exit 1
 
     - name: Set proper directory ownership
       if: ${{ inputs.build_frontend }}

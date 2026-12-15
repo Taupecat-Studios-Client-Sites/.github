@@ -44,7 +44,7 @@ The calling repo must have the following configured:
 ## What It Does
 
 1. Clones the Pantheon Git repo (via Terminus) in the background while the GitHub repo checks out in parallel.
-2. Runs `composer install --no-dev` using `auth.json` and `.env` from secrets, installing Subversion first only if a package actually needs it.
+2. Runs `composer install --no-dev` using `auth.json` and `.env` from secrets, installing Subversion first only if a package actually needs it. A failed install is retried up to three times, with growing, jittered waits, when — and only when — a package host answered HTTP 429 (rate limited).
 3. If `build_frontend` is true: detects the Node version from `.nvmrc` (falls back to `lts/*`), runs `npm ci` (optionally with `--legacy-peer-deps`) and `npm run build`.
 4. Rsyncs `web/`, `pantheon.yml`, and `wp-cli.yml` to the Pantheon local clone (into a `web/` subdirectory, or flattened to the repo root if `web_docroot` is `false`), excluding the default paths plus any listed in `extra_exclusions` and the theme `src/` directory.
 5. Commits and pushes to the Pantheon branch. The commit message is the source commit's subject plus `Source-Repo`/`Source-Ref`/`Source-Commit`/`Source-Run` git trailers, so the originating GitHub commit stays recoverable from the Pantheon side.
